@@ -113,7 +113,11 @@ async fn open(c: &SmtpCfg) -> Result<AsyncSmtpConnection> {
 /// 收欢迎语、加密（465 直连 TLS；其他端口必须 STARTTLS，不发明文）
 async fn handshake(c: &SmtpCfg, tcp: TcpStream) -> Result<AsyncSmtpConnection> {
     let peer = tcp.peer_addr()?;
-    let hello = ClientId::default();
+    // 系统设备名可能含中文或空格，不能直接用作 EHLO；使用本端 IP 的 SMTP 地址字面量。
+    let hello = match tcp.local_addr()?.ip() {
+        std::net::IpAddr::V4(ip) => ClientId::Ipv4(ip),
+        std::net::IpAddr::V6(ip) => ClientId::Ipv6(ip),
+    };
     let conn = if c.tls && c.port == 465 {
         let cx = native_tls::TlsConnector::new().map_err(|e| anyhow!(tr!("TLS 初始化失败：{e}", "TLS setup failed: {e}")))?;
         let tls = tokio_native_tls::TlsConnector::from(cx).connect(&c.host, tcp).await.map_err(|e| anyhow!(tr!("发信服务器 TLS 握手失败：{e}", "TLS handshake with the outgoing server failed: {e}")))?;
@@ -347,6 +351,33 @@ pub async fn send(c: &SmtpCfg, o: &Outgoing, raw: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 检查实际发出的第一行，而不是依赖运行测试的机器恰好用了中文设备名。
+    #[tokio::test]
+    async fn ehlo_uses_local_address_literal() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            stream.write_all(b"220 test.example ESMTP ready\r\n").await.unwrap();
+            let mut line = String::new();
+            BufReader::new(stream).read_line(&mut line).await.unwrap();
+            line
+        });
+        let cfg = SmtpCfg {
+            host: "test.example".into(), port: addr.port(), tls: false,
+            username: String::new(), password: String::new(), oauth: false,
+        };
+        let tcp = TcpStream::connect(addr).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            // 测试服务器读完 EHLO 就断开，不进入 TLS 或账号验证。
+            assert!(handshake(&cfg, tcp).await.is_err());
+            assert_eq!(server.await.unwrap(), "EHLO [127.0.0.1]\r\n");
+        }).await.unwrap();
+    }
 
     /// 内嵌图片：换成 cid、同一张只带一份、不认识的和解不开的原样留着；组出来的信自己能读回来
     #[test]

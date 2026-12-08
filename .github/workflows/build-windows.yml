@@ -1,0 +1,53 @@
+name: Build personal Windows installer
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['windows-build-*']
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+
+      - name: Test SMTP greeting
+        working-directory: src-tauri
+        run: cargo test --locked --lib smtp::tests::ehlo_uses_local_address_literal -- --exact
+
+      # Keep this installer off the official update feed. Keep the plugin
+      # config (including its public key) valid; clear only its endpoints.
+      - name: Disconnect official update feed
+        shell: bash
+        run: |
+          node --input-type=commonjs <<'NODE'
+          const fs = require('node:fs');
+          const path = 'src-tauri/tauri.conf.json';
+          const config = JSON.parse(fs.readFileSync(path, 'utf8'));
+          config.plugins.updater.endpoints = [];
+          fs.writeFileSync(path, JSON.stringify(config, null, 2));
+          NODE
+
+      - name: Build installer with the project script
+        shell: bash
+        env:
+          KOJOOMAIL_MS_CLIENT_ID: ${{ vars.KOJOOMAIL_MS_CLIENT_ID }}
+        run: |
+          if [[ -z "${KOJOOMAIL_MS_CLIENT_ID:-}" ]]; then unset KOJOOMAIL_MS_CLIENT_ID; fi
+          bash scripts/build-installer.sh
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: KojooMail-Windows-x64
+          path: src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
