@@ -10,5 +10,8 @@ if [ -f .local/updater.key ] && [ -f .local/updater.env ]; then set -a; . ./.loc
 node node_modules/typescript/bin/tsc --noEmit
 node node_modules/vite/bin/vite.js build
 node node_modules/@tauri-apps/cli/tauri.js build ${NO_UPDATER:+--config "$NO_UPDATER"}
-T="${CARGO_TARGET_DIR:-$(sed -n 's/^target-dir *= *"\(.*\)"/\1/p' src-tauri/.cargo/config.toml 2>/dev/null)}"
+T="${CARGO_TARGET_DIR:-}"
+if [[ -z "$T" && -f src-tauri/.cargo/config.toml ]]; then
+  T="$(sed -n 's/^target-dir *= *"\(.*\)"/\1/p' src-tauri/.cargo/config.toml)"
+fi
 ls -la "${T:-src-tauri/target}/release/bundle/nsis/"
